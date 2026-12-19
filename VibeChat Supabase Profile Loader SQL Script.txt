@@ -1,0 +1,33 @@
+﻿VibeChat — Dynamic Supabase Profile Loader Here is a complete, drop-in project module set for VibeChat (myvibechat) to initialize Supabase using your Netlify environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY) and dynamically load, subscribe to, and update user profile data.
+________
+1\. Supabase Client (src/lib/supabaseClient.js) import { createClient } from '@supabase/supabase-js';
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL; const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+if (\!supabaseUrl || \!supabaseAnonKey) { console.warn( 'Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY. Check Netlify Keys and secrets.' ); }
+export const supabase = createClient(supabaseUrl ?? '', supabaseAnonKey ?? '');  ________
+2\. Dynamic Profile Service (src/services/profileService.js) import { supabase } from '../lib/supabaseClient';
+/\\ \* Fetches the current authenticated user's profile from Supabase, \* or fetches a specific user's profile when userId is provided. \*/ export async function loadUserProfile(userId = null) { let targetUserId = userId;
+if (\!targetUserId) { const { data: { user }, error: authError, } = await supabase.auth.getUser();
+if (authError) throw authError; if (\!user) return null; targetUserId = user.id; }
+const { data, error } = await supabase .from('profiles') .select('id, username, full_name, avatar_url, bio, status, updated_at') .eq('id', targetUserId) .single();
+if (error) throw error; return data; }
+/\\ \* Updates fields on the active user's profile and returns the updated row. \*/ export async function updateUserProfile(userId, updates) { const { data, error } = await supabase .from('profiles') .update({ ...updates, updated_at: new Date().toISOString(), }) .eq('id', userId) .select() .single();
+if (error) throw error; return data; }
+/\\ \* Subscribes to realtime profile changes for a given user ID. \* Returns an unsubscribe cleanup function. \/ export function subscribeToProfile(userId, onProfileChange) { const channel = supabase .channel(\public:profiles:id=eq.${userId}\) .on( 'postgres_changes', { event: '\', schema: 'public', table: 'profiles', filter: \id=eq.${userId}\, }, (payload) => { if (payload.new) { onProfileChange(payload.new); } } ) .subscribe();
+return () => { supabase.removeChannel(channel); }; }  ________
+3\. React Hook (src/hooks/useProfile.js) import { useEffect, useState, useCallback } from 'react'; import { loadUserProfile, updateUserProfile, subscribeToProfile, } from '../services/profileService';
+export function useProfile(userId = null) { const \[profile, setProfile\] = useState(null); const \[loading, setLoading\] = useState(true); const \[error, setError\] = useState(null);
+const refresh = useCallback(async () => { try { setLoading(true); setError(null); const data = await loadUserProfile(userId); setProfile(data); } catch (err) { setError(err instanceof Error ? err.message : 'Failed to load profile'); } finally { setLoading(false); } }, \[userId\]);
+useEffect(() => { let cleanup = () => {};
+refresh().then(() => { // Subscribe once profile.id or explicit userId is known });
+return () => cleanup(); }, \[refresh\]);
+useEffect(() => { const activeId = userId || profile?.id; if (\!activeId) return;
+const unsubscribe = subscribeToProfile(activeId, (updatedRow) => { setProfile(updatedRow); });
+return unsubscribe; }, \[userId, profile?.id\]);
+const saveProfile = useCallback( async (updates) => { const activeId = userId || profile?.id; if (\!activeId) throw new Error('No active user profile ID'); const updated = await updateUserProfile(activeId, updates); setProfile(updated); return updated; }, \[userId, profile?.id\] );
+return { profile, loading, error, refresh, saveProfile }; }  ________
+4\. Supabase SQL Setup (profiles table & RLS) Run this in the Supabase SQL Editor if your profiles table is not created yet:
+create table if not exists public.profiles ( id uuid references auth.users on delete cascade primary key, username text unique, full_name text, avatar_url text, bio text, status text default 'online', updated_at timestamptz default now() );
+alter table public.profiles enable row level security;
+create policy "Public profiles are viewable by everyone" on public.profiles for select using (true);
+create policy "Users can insert their own profile" on public.profiles for insert with check (auth.uid() = id);
+create policy "Users can update own profile" on public.profiles for update using (auth.uid() = id);
